@@ -4,7 +4,7 @@ pipeline {
     stages {
         stage('Checkout') {
             steps {
-                git branch: 'main', url: 'http://192.168.100.103:3000/Jenkins/jenkins.git'
+                git branch: 'main', url: 'http://192.168.100.103:3000/Hospital/hms-doctor-service.git'
             }
         }
         
