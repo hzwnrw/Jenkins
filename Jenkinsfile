@@ -1,20 +1,25 @@
 pipeline {
     agent any
-
+    
     stages {
+        stage('Checkout') {
+            steps {
+                git branch: 'main', url: 'http://192.168.100.103:3000/Jenkins/jenkins.git'
+            }
+        }
+        
         stage('Read YAML') {
             steps {
                 script {
-                    def pipelineConfig = readYaml file: 'pipeline.yml'
-
-                    pipelineConfig.stages.each { stageData ->
-                        stage(stageData.name) {
-                            steps {
-                                sh stageData.command
-                            }
-                        }
-                    }
+                    def yamlFile = readYaml file: 'config.yaml'
+                    echo "YAML Content: ${yamlFile}"
                 }
+            }
+        }
+        
+        stage('Build') {
+            steps {
+                sh 'mvn clean package'
             }
         }
     }
