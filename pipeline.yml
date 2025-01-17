@@ -1,0 +1,7 @@
+stages:
+  - name: "Build"
+    command: "echo 'Building project...' && mvn clean package"
+  - name: "Test"
+    command: "echo 'Running tests...' && mvn test"
+  - name: "Deploy"
+    command: "echo 'Deploying application...' && scp target/*.jar user@server:/app/"
