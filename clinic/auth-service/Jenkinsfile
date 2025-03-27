@@ -5,7 +5,7 @@ pipeline {
         DOCKER_IMAGE = "hzwnrw/dev:clinic-auth-service-latest"
         REGISTRY_CREDENTIALS = "docker"
         KUBECONFIG_CREDENTIALS = "k3s-kubeconfig"
-		GITEA_CREDENTIALS = "gitea"
+        GITEA_CREDENTIALS = "gitea"
         K8S_NAMESPACE = "clinic-system"
         DEPLOYMENT_NAME = "clinic-auth-service"
     }
@@ -14,13 +14,20 @@ pipeline {
         stage('Checkout Code') {
             steps {
                 checkout([$class: 'GitSCM',
-    branches: [[name: '*/develop']],
-    userRemoteConfigs: [[
-        url: 'http://192.168.100.103:3000/Clinic/clinic-auth-service.git',
-        credentialsId: GITEA_CREDENTIALS
-    ]]
-])
+                    branches: [[name: '*/develop']],
+                    userRemoteConfigs: [[
+                        url: 'http://192.168.100.103:3000/Clinic/clinic-auth-service.git',
+                        credentialsId: GITEA_CREDENTIALS
+                    ]]
+                ])
+            }
+        }
 
+        stage('Build Application') {
+            steps {
+                script {
+                    sh 'mvn clean install -DskipTests'
+                }
             }
         }
 
