@@ -27,16 +27,22 @@ pipeline {
                 script {
                     // Get current version with error handling
                     def currentVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout || echo 'Failed to get version'", returnStdout: true).trim()
-                    if (currentVersion == 'Failed to get version') {error "Unable to retrieve current version from pom.xml. Ensure Maven is installed and pom.xml exists."
-            }
+                    if (currentVersion == 'Failed to get version' || !currentVersion) {
+                        error "Unable to retrieve current version from pom.xml. Ensure Maven is installed and pom.xml exists."
+                    }
                     echo "Current version raw output: '${currentVersion}'" // Debug output
 
                     // Increment version with robust regex
                     def newVersion
-                    if (currentVersion =~ /(\d+)\.(\d+)\.(\d+)-SNAPSHOT/) {
-                        newVersion = currentVersion.replaceAll(/(\d+)\.(\d+)\.(\d+)-SNAPSHOT/) { _, major, minor, patch ->
-                        return "${major}.${minor}.${patch.toInteger() + 1}-SNAPSHOT"
+                    def matcher = (currentVersion =~ /(\d+)\.(\d+)\.(\d+)-SNAPSHOT/)
+                    if (matcher.matches()) {
+                        def major = matcher[0][1]  // e.g., "1"
+                        def minor = matcher[0][2]  // e.g., "1"
+                        def patch = matcher[0][3]  // e.g., "1"
+                        if (!patch) {
+                            error "Patch version is null or invalid in '${currentVersion}'"
                         }
+                        newVersion = "${major}.${minor}.${patch.toInteger() + 1}-SNAPSHOT"
                     } else {
                         error "Version format '${currentVersion}' does not match expected pattern x.y.z-SNAPSHOT"
                     }
