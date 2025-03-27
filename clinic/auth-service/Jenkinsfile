@@ -25,7 +25,9 @@ pipeline {
         stage('Increase Version') {
             steps {
                 script {
-                    def currentVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout", returnStdout: true).trim()
+                    def currentVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout || echo 'Failed to get version'", returnStdout: true).trim()
+                    if (currentVersion == 'Failed to get version') {error "Unable to retrieve current version from pom.xml"
+                    }
                     def newVersion = currentVersion.replaceAll(/(\d+)\.(\d+)\.(\d+)-SNAPSHOT/) { _, major, minor, patch -> 
                         return "${major}.${minor}.${patch.toInteger() + 1}-SNAPSHOT"
                     }
