@@ -41,7 +41,7 @@ pipeline {
 
                     // Get the new version after update for downstream use
                     def newVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout", returnStdout: true).trim()
-                    // Remove ANSI escape codes (e.g., [0m)
+                    // Remove ANSI escape codes 
                     newVersion = newVersion.replaceAll(/\u001B\[.*?m/, '')
                     echo "New version calculated: '${newVersion}'" // Debug output
 
