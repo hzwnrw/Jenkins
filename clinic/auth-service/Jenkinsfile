@@ -16,7 +16,7 @@ pipeline {
                     branches: [[name: '*/develop']],
                     userRemoteConfigs: [[
                         url: 'http://192.168.100.103:3000/Clinic/clinic-auth-service.git',
-                        credentialsId: GITEA_CREDENTIALS
+                        credentialsId: env.GITEA_CREDENTIALS
                     ]]
                 ])
             }
@@ -25,25 +25,30 @@ pipeline {
         stage('Increase Version') {
             steps {
                 script {
+                    // Get current version with error handling
                     def currentVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout || echo 'Failed to get version'", returnStdout: true).trim()
-                    if (currentVersion == 'Failed to get version') {error "Unable to retrieve current version from pom.xml"
+                    if (currentVersion == 'Failed to get version') {
+                        error "Unable to retrieve current version from pom.xml. Ensure Maven is installed and pom.xml exists."
                     }
-                    def newVersion = currentVersion.replaceAll(/(\d+)\.(\d+)\.(\d+)-SNAPSHOT/) { _, major, minor, patch -> 
-                        return "${major}.${minor}.${patch.toInteger() + 1}-SNAPSHOT"
+
+                    // Increment version with flexible regex
+                    def newVersion = currentVersion.replaceAll(/(\d+)\.(\d+)(?:\.(\d+))?-SNAPSHOT/) { match, major, minor, patch ->
+                        patch = patch ? patch.toInteger() + 1 : 1
+                        return "${major}.${minor}.${patch}-SNAPSHOT"
                     }
                     echo "Updating version from ${currentVersion} to ${newVersion}"
 
-                    // Update version in pom.xml
-                    sh "mvn versions:set -DnewVersion=${newVersion} -DgenerateBackupPoms=false"
+                    // Update pom.xml
+                    sh "mvn versions:set -DnewVersion=${newVersion} -DgenerateBackupPoms=false || exit 1"
 
-                    // Commit and push version change to Git
-                    withCredentials([usernamePassword(credentialsId: GITEA_CREDENTIALS, usernameVariable: 'GIT_USER', passwordVariable: 'GIT_PASS')]) {
+                    // Commit and push with error handling
+                    withCredentials([usernamePassword(credentialsId: env.GITEA_CREDENTIALS, usernameVariable: 'GIT_USER', passwordVariable: 'GIT_PASS')]) {
                         sh """
                             git config user.email "jenkins@yourdomain.com"
                             git config user.name "Jenkins"
                             git add pom.xml
-                            git commit -m "Auto-increment version to ${newVersion}"
-                            git push http://${GIT_USER}:${GIT_PASS}@192.168.100.103:3000/Clinic/clinic-auth-service.git HEAD:develop
+                            git commit -m "Auto-increment version to ${newVersion}" || echo "No changes to commit"
+                            git push http://${GIT_USER}:${GIT_PASS}@192.168.100.103:3000/Clinic/clinic-auth-service.git HEAD:develop || exit 1
                         """
                     }
 
@@ -56,13 +61,14 @@ pipeline {
             steps {
                 script {
                     def dockerImage = "hzwnrw/dev:clinic-auth-service-${env.NEW_VERSION}"
-                    sh "docker build -t ${dockerImage} ."
+                    echo "Building Docker image: ${dockerImage}"
+                    sh "docker build -t ${dockerImage} . || exit 1"
 
-                    withCredentials([usernamePassword(credentialsId: REGISTRY_CREDENTIALS, usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {
-                        sh "echo ${DOCKER_PASS} | docker login -u ${DOCKER_USER} --password-stdin"
+                    withCredentials([usernamePassword(credentialsId: env.REGISTRY_CREDENTIALS, usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {
+                        sh "echo ${DOCKER_PASS} | docker login -u ${DOCKER_USER} --password-stdin || exit 1"
                     }
 
-                    sh "docker push ${dockerImage}"
+                    sh "docker push ${dockerImage} || exit 1"
                     env.DOCKER_IMAGE = dockerImage
                 }
             }
@@ -71,11 +77,12 @@ pipeline {
         stage('Deploy to K3s') {
             steps {
                 script {
-                    withCredentials([file(credentialsId: KUBECONFIG_CREDENTIALS, variable: 'KUBECONFIG')]) {
+                    withCredentials([file(credentialsId: env.KUBECONFIG_CREDENTIALS, variable: 'KUBECONFIG')]) {
                         sh '''
-                        echo "Updating K3s deployment..."
-                        kubectl --kubeconfig=$KUBECONFIG set image deployment/${DEPLOYMENT_NAME} ${DEPLOYMENT_NAME}=${DOCKER_IMAGE} -n ${K8S_NAMESPACE}
-                        kubectl --kubeconfig=$KUBECONFIG rollout status deployment/${DEPLOYMENT_NAME} -n ${K8S_NAMESPACE}
+                            echo "Updating K3s deployment..."
+                            kubectl --kubeconfig=$KUBECONFIG set image deployment/${DEPLOYMENT_NAME} ${DEPLOYMENT_NAME}=${DOCKER_IMAGE} -n ${K8S_NAMESPACE} || exit 1
+                            kubectl --kubeconfig=$KUBECONFIG rollout status deployment/${DEPLOYMENT_NAME} -n ${K8S_NAMESPACE} || exit 1
+                            echo "Deployment updated successfully!"
                         '''
                     }
                 }
@@ -85,9 +92,22 @@ pipeline {
         stage('Cleanup') {
             steps {
                 script {
-                    sh "docker rmi ${DOCKER_IMAGE}"
+                    if (env.DOCKER_IMAGE) {
+                        sh "docker rmi ${env.DOCKER_IMAGE} || echo 'Image not found, skipping cleanup'"
+                    } else {
+                        echo "No Docker image to clean up"
+                    }
                 }
             }
+        }
+    }
+
+    post {
+        failure {
+            echo "Pipeline failed! Check the logs for details."
+        }
+        success {
+            echo "Pipeline completed successfully!"
         }
     }
 }
