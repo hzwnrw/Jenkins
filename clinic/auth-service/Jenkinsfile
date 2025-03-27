@@ -2,7 +2,6 @@ pipeline {
     agent any
 
     environment {
-        DOCKER_IMAGE = "hzwnrw/dev:clinic-auth-service-latest"
         REGISTRY_CREDENTIALS = "docker"
         KUBECONFIG_CREDENTIALS = "k3s-kubeconfig"
         GITEA_CREDENTIALS = "gitea"
@@ -23,36 +22,46 @@ pipeline {
             }
         }
 
-        stage('Build Application') {
+        stage('Increase Version') {
             steps {
                 script {
-                    sh 'mvn clean install -DskipTests'
+                    def currentVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout", returnStdout: true).trim()
+                    def newVersion = currentVersion.replaceAll(/(\d+)\.(\d+)\.(\d+)-SNAPSHOT/) { _, major, minor, patch -> 
+                        return "${major}.${minor}.${patch.toInteger() + 1}-SNAPSHOT"
+                    }
+                    echo "Updating version from ${currentVersion} to ${newVersion}"
+
+                    // Update version in pom.xml
+                    sh "mvn versions:set -DnewVersion=${newVersion} -DgenerateBackupPoms=false"
+
+                    // Commit and push version change to Git
+                    withCredentials([usernamePassword(credentialsId: GITEA_CREDENTIALS, usernameVariable: 'GIT_USER', passwordVariable: 'GIT_PASS')]) {
+                        sh """
+                            git config user.email "jenkins@yourdomain.com"
+                            git config user.name "Jenkins"
+                            git add pom.xml
+                            git commit -m "Auto-increment version to ${newVersion}"
+                            git push http://${GIT_USER}:${GIT_PASS}@192.168.100.103:3000/Clinic/clinic-auth-service.git HEAD:develop
+                        """
+                    }
+
+                    env.NEW_VERSION = newVersion
                 }
             }
         }
 
-        stage('Build Docker Image') {
+        stage('Build & Push Docker Image') {
             steps {
                 script {
-                    sh "docker build -t ${DOCKER_IMAGE} ."
-                }
-            }
-        }
+                    def dockerImage = "hzwnrw/dev:clinic-auth-service-${env.NEW_VERSION}"
+                    sh "docker build -t ${dockerImage} ."
 
-        stage('Login to Docker Hub') {
-            steps {
-                script {
                     withCredentials([usernamePassword(credentialsId: REGISTRY_CREDENTIALS, usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {
                         sh "echo ${DOCKER_PASS} | docker login -u ${DOCKER_USER} --password-stdin"
                     }
-                }
-            }
-        }
 
-        stage('Push Docker Image') {
-            steps {
-                script {
-                    sh "docker push ${DOCKER_IMAGE}"
+                    sh "docker push ${dockerImage}"
+                    env.DOCKER_IMAGE = dockerImage
                 }
             }
         }
@@ -62,7 +71,6 @@ pipeline {
                 script {
                     withCredentials([file(credentialsId: KUBECONFIG_CREDENTIALS, variable: 'KUBECONFIG')]) {
                         sh '''
-                        export PATH=$PATH:/usr/local/bin  # Add kubectl to PATH
                         echo "Updating K3s deployment..."
                         kubectl --kubeconfig=$KUBECONFIG set image deployment/${DEPLOYMENT_NAME} ${DEPLOYMENT_NAME}=${DOCKER_IMAGE} -n ${K8S_NAMESPACE}
                         kubectl --kubeconfig=$KUBECONFIG rollout status deployment/${DEPLOYMENT_NAME} -n ${K8S_NAMESPACE}
