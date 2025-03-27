@@ -25,42 +25,32 @@ pipeline {
         stage('Increase Version') {
             steps {
                 script {
-                    // Get current version with error handling
+                    // Get current version for logging (optional)
                     def currentVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout || echo 'Failed to get version'", returnStdout: true).trim()
-                    // Remove ANSI escape codes 
-                    currentVersion = currentVersion.replaceAll(/\u001B\[.*?m/, '')
                     if (currentVersion == 'Failed to get version' || !currentVersion) {
                         error "Unable to retrieve current version from pom.xml. Ensure Maven is installed and pom.xml exists."
                     }
                     echo "Current version raw output: '${currentVersion}'" // Debug output
 
-                    // Increment version with robust regex
-                    def newVersion
-                    def matcher = (currentVersion =~ /(\d+)\.(\d+)\.(\d+)-SNAPSHOT/)
-                    if (matcher.matches()) {
-                        def major = matcher[0][1]  // e.g., "1"
-                        def minor = matcher[0][2]  // e.g., "1"
-                        def patch = matcher[0][3]  // e.g., "1"
-                        if (!patch) {
-                            error "Patch version is null or invalid in '${currentVersion}'"
-                        }
-                        newVersion = "${major}.${minor}.${patch.toInteger() + 1}-SNAPSHOT"
-                    } else {
-                        error "Version format '${currentVersion}' does not match expected pattern x.y.z-SNAPSHOT"
-                    }
+                    // Use build-helper and versions plugins to increment the version
+                    sh """
+                        mvn build-helper:parse-version versions:set \
+                          -DnewVersion='\${parsedVersion.majorVersion}.\${parsedVersion.minorVersion}.\${parsedVersion.nextIncrementalVersion}-SNAPSHOT' \
+                          versions:commit || exit 1
+                    """
+
+                    // Get the new version after update for downstream use
+                    def newVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout", returnStdout: true).trim()
                     echo "New version calculated: '${newVersion}'" // Debug output
 
                     // Validate newVersion
                     if (!newVersion || newVersion.contains("null")) {
-                        error "Invalid new version: '${newVersion}'. Check version parsing logic."
+                        error "Invalid new version: '${newVersion}'. Check Maven version update."
                     }
 
-                    echo "Updating version from ${currentVersion} to ${newVersion}"
+                    echo "Updated version from ${currentVersion} to ${newVersion}"
 
-                    // Update pom.xml
-                    sh "mvn versions:set -DnewVersion=${newVersion} -DgenerateBackupPoms=false || exit 1"
-
-                    // Commit and push with error handling
+                    // Commit and push the updated pom.xml
                     withCredentials([usernamePassword(credentialsId: env.GITEA_CREDENTIALS, usernameVariable: 'GIT_USER', passwordVariable: 'GIT_PASS')]) {
                         sh """
                             git config user.email "jenkins@yourdomain.com"
