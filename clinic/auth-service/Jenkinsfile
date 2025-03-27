@@ -41,6 +41,8 @@ pipeline {
 
                     // Get the new version after update for downstream use
                     def newVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout", returnStdout: true).trim()
+                    // Remove ANSI escape codes (e.g., [0m)
+                    newVersion = newVersion.replaceAll(/\u001B\[.*?m/, '')
                     echo "New version calculated: '${newVersion}'" // Debug output
 
                     // Validate newVersion
@@ -69,6 +71,9 @@ pipeline {
         stage('Build & Push Docker Image') {
             steps {
                 script {
+                    // Build the JAR file
+                    sh "mvn clean package -DskipTests || exit 1"
+
                     def dockerImage = "hzwnrw/dev:clinic-auth-service-${env.NEW_VERSION}"
                     echo "Building Docker image: ${dockerImage}"
                     sh "docker build -t ${dockerImage} . || exit 1"
