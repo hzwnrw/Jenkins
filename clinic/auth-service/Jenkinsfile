@@ -27,15 +27,26 @@ pipeline {
                 script {
                     // Get current version with error handling
                     def currentVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout || echo 'Failed to get version'", returnStdout: true).trim()
-                    if (currentVersion == 'Failed to get version') {
-                        error "Unable to retrieve current version from pom.xml. Ensure Maven is installed and pom.xml exists."
+                    if (currentVersion == 'Failed to get version') {error "Unable to retrieve current version from pom.xml. Ensure Maven is installed and pom.xml exists."
+            }
+                    echo "Current version raw output: '${currentVersion}'" // Debug output
+
+                    // Increment version with robust regex
+                    def newVersion
+                    if (currentVersion =~ /(\d+)\.(\d+)\.(\d+)-SNAPSHOT/) {
+                        newVersion = currentVersion.replaceAll(/(\d+)\.(\d+)\.(\d+)-SNAPSHOT/) { _, major, minor, patch ->
+                        return "${major}.${minor}.${patch.toInteger() + 1}-SNAPSHOT"
+                        }
+                    } else {
+                        error "Version format '${currentVersion}' does not match expected pattern x.y.z-SNAPSHOT"
+                    }
+                    echo "New version calculated: '${newVersion}'" // Debug output
+
+                    // Validate newVersion
+                    if (!newVersion || newVersion.contains("null")) {
+                        error "Invalid new version: '${newVersion}'. Check version parsing logic."
                     }
 
-                    // Increment version with flexible regex
-                    def newVersion = currentVersion.replaceAll(/(\d+)\.(\d+)(?:\.(\d+))?-SNAPSHOT/) { match, major, minor, patch ->
-                        patch = patch ? patch.toInteger() + 1 : 1
-                        return "${major}.${minor}.${patch}-SNAPSHOT"
-                    }
                     echo "Updating version from ${currentVersion} to ${newVersion}"
 
                     // Update pom.xml
