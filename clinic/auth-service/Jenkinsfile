@@ -27,6 +27,8 @@ pipeline {
                 script {
                     // Get current version with error handling
                     def currentVersion = sh(script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout || echo 'Failed to get version'", returnStdout: true).trim()
+                    // Remove ANSI escape codes (e.g., [0m)
+                    currentVersion = currentVersion.replaceAll(/\u001B\[.*?m/, '')
                     if (currentVersion == 'Failed to get version' || !currentVersion) {
                         error "Unable to retrieve current version from pom.xml. Ensure Maven is installed and pom.xml exists."
                     }
