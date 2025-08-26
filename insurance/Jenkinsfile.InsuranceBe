@@ -6,14 +6,14 @@ pipeline {
         KUBECONFIG_CREDENTIALS = "k3s-kubeconfig"
         GITEA_CREDENTIALS = "gitea"
         K8S_NAMESPACE = "insurance-system"
-        DEPLOYMENT_NAME = "insurance-backend"
+        DEPLOYMENT_NAME = "insurance-be"
     }
 
     stages {
         stage('Checkout Code') {
             steps {
                 checkout([$class: 'GitSCM',
-                    branches: [[name: '*/main']],
+                    branches: [[name: '*/develop']],
                     userRemoteConfigs: [[
                         url: 'https://git.hzwnrw.my/Insurance/insurance-be.git',
                         credentialsId: env.GITEA_CREDENTIALS
@@ -27,42 +27,49 @@ pipeline {
                 script {
                     // Get current version
                     def currentVersion = sh(
-                        script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout",
+                        script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout || echo 'Failed'",
                         returnStdout: true
                     ).trim()
-                    // Strip ANSI codes
-                    currentVersion = currentVersion.replaceAll("\\x1B\\[[0-9;]*[mK]", "")
+
+                    if (currentVersion == "Failed" || !currentVersion) {
+                        error "Unable to retrieve version from pom.xml"
+                    }
                     echo "Current version: ${currentVersion}"
 
-                    // Increment version
-                    sh """
-                        mvn build-helper:parse-version versions:set \
-                          -DnewVersion=\${parsedVersion.majorVersion}.\${parsedVersion.minorVersion}.\${parsedVersion.nextIncrementalVersion}-SNAPSHOT \
-                          versions:commit
-                    """
+                    // Update version (POSIX safe)
+                    sh '''
+                        MAJOR=$(mvn help:evaluate -Dexpression=parsedVersion.majorVersion -q -DforceStdout)
+                        MINOR=$(mvn help:evaluate -Dexpression=parsedVersion.minorVersion -q -DforceStdout)
+                        NEXTINC=$(mvn help:evaluate -Dexpression=parsedVersion.nextIncrementalVersion -q -DforceStdout)
+
+                        mvn versions:set -DnewVersion="$MAJOR.$MINOR.$NEXTINC-SNAPSHOT" versions:commit
+                    '''
 
                     // Get new version
                     def newVersion = sh(
                         script: "mvn help:evaluate -Dexpression=project.version -q -DforceStdout",
                         returnStdout: true
                     ).trim()
-                    newVersion = newVersion.replaceAll("\\x1B\\[[0-9;]*[mK]", "")
-                    echo "New version: ${newVersion}"
-                    env.NEW_VERSION = newVersion
+                    newVersion = newVersion.replaceAll(/\u001B\[.*?m/, '')
 
-                    // Create Docker-safe tag (remove SNAPSHOT)
-                    env.DOCKER_VERSION = newVersion.replace("-SNAPSHOT", "-b${BUILD_NUMBER}")
+                    if (!newVersion || newVersion.contains("null")) {
+                        error "Invalid new version: ${newVersion}"
+                    }
 
-                    // Commit version bump to Git
+                    echo "Updated version from ${currentVersion} → ${newVersion}"
+
+                    // Commit and push
                     withCredentials([usernamePassword(credentialsId: env.GITEA_CREDENTIALS, usernameVariable: 'GIT_USER', passwordVariable: 'GIT_PASS')]) {
                         sh """
-                            git config user.email "jenkins@hzwnrw.my"
-                            git config user.name "Jenkins CI"
+                            git config user.email "jenkins@yourdomain.com"
+                            git config user.name "Jenkins"
                             git add pom.xml
-                            git commit -m "Auto-increment version to ${newVersion}" || echo "No changes"
-                            git push https://${GIT_USER}:${GIT_PASS}@git.hzwnrw.my/Insurance/insurance-be.git HEAD:main
+                            git commit -m "Auto-increment version to ${newVersion}" || echo "No changes to commit"
+                            git push https://${GIT_USER}:${GIT_PASS}@git.hzwnrw.my/Insurance/insurance-be.git HEAD:develop || exit 1
                         """
                     }
+
+                    env.NEW_VERSION = newVersion
                 }
             }
         }
@@ -70,17 +77,17 @@ pipeline {
         stage('Build & Push Docker Image') {
             steps {
                 script {
-                    sh "mvn clean package -DskipTests"
+                    sh "mvn clean package -DskipTests || exit 1"
 
-                    def dockerImage = "hzwnrw/dev:insurance-backend-${env.DOCKER_VERSION}"
+                    def dockerImage = "hzwnrw/dev:insurance-be-${env.NEW_VERSION}"
                     echo "Building Docker image: ${dockerImage}"
-
-                    sh "docker build -t ${dockerImage} ."
+                    sh "docker build -t ${dockerImage} . || exit 1"
 
                     withCredentials([usernamePassword(credentialsId: env.REGISTRY_CREDENTIALS, usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {
-                        sh "echo ${DOCKER_PASS} | docker login -u ${DOCKER_USER} --password-stdin"
+                        sh "echo ${DOCKER_PASS} | docker login -u ${DOCKER_USER} --password-stdin || exit 1"
                     }
-                    sh "docker push ${dockerImage}"
+
+                    sh "docker push ${dockerImage} || exit 1"
                     env.DOCKER_IMAGE = dockerImage
                 }
             }
@@ -90,10 +97,12 @@ pipeline {
             steps {
                 script {
                     withCredentials([file(credentialsId: env.KUBECONFIG_CREDENTIALS, variable: 'KUBECONFIG')]) {
-                        sh """
-                            kubectl --kubeconfig=$KUBECONFIG set image deployment/${DEPLOYMENT_NAME} ${DEPLOYMENT_NAME}=${DOCKER_IMAGE} -n ${K8S_NAMESPACE}
-                            kubectl --kubeconfig=$KUBECONFIG rollout status deployment/${DEPLOYMENT_NAME} -n ${K8S_NAMESPACE}
-                        """
+                        sh '''
+                            echo "Updating K3s deployment..."
+                            kubectl --kubeconfig=$KUBECONFIG set image deployment/${DEPLOYMENT_NAME} ${DEPLOYMENT_NAME}=${DOCKER_IMAGE} -n ${K8S_NAMESPACE} || exit 1
+                            kubectl --kubeconfig=$KUBECONFIG rollout status deployment/${DEPLOYMENT_NAME} -n ${K8S_NAMESPACE} || exit 1
+                            echo "Deployment updated successfully!"
+                        '''
                     }
                 }
             }
@@ -101,9 +110,14 @@ pipeline {
 
         stage('Cleanup') {
             steps {
-                sh "docker image prune -f || true"
-                sh "docker builder prune -f || true"
-                sh "mvn clean || true"
+                script {
+                    if (env.DOCKER_IMAGE) {
+                        sh "docker rmi ${env.DOCKER_IMAGE} || echo 'Image not found, skipping cleanup'"
+                    }
+                    sh "docker image prune -f || echo 'No dangling images'"
+                    sh "docker builder prune -f || echo 'No build cache'"
+                    sh "mvn clean || echo 'No Maven artifacts to clean'"
+                }
             }
         }
     }
@@ -111,6 +125,12 @@ pipeline {
     post {
         always {
             cleanWs()
+        }
+        failure {
+            echo "Pipeline failed! Check the logs."
+        }
+        success {
+            echo "Pipeline completed successfully!"
         }
     }
 }
