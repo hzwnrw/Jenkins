@@ -74,7 +74,7 @@ pipeline {
                     // Build the JAR file
                     sh "mvn clean package -DskipTests || exit 1"
 
-                    def dockerImage = "hzwnrw/dev:insurance-backend-${env.NEW_VERSION}"
+                    def dockerImage = "hzwnrw/dev:insurance-be-${env.NEW_VERSION}"
                     echo "Building Docker image: ${dockerImage}"
                     sh "docker build -t ${dockerImage} . || exit 1"
 
